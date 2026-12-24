@@ -66,6 +66,8 @@ jobs:
           # 每日奖励选择：points=500 积分（默认），lottery=抽奖券 × 1
           DAILY_REWARD: ${{ secrets.DAILY_REWARD || 'points' }}
           SCREENSHOT_MODE: 'failed_only'
+          # 测试签到不触发生产 Healthchecks 心跳
+          HEALTHCHECKS_DISABLED: 'true'
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" python rainyun.py
 

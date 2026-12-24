@@ -88,6 +88,16 @@ jobs:
           # 缓存路径必须存在才能保存；执行失败时不写入今天的日期，不会被误判为已签到
           [ -f temp/checkin-state.txt ] || : > temp/checkin-state.txt
 
+      # 4.1 今日已签到（缓存命中跳过脚本）时也访问 Healthchecks Webhook，
+      # 与脚本内“签到成功/已经签到”均会 ping 的行为保持一致
+      - name: 今日已签到则访问 Healthchecks Webhook
+        if: steps.state.outputs.skip == 'true'
+        env:
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL || vars.HEALTHCHECKS_PING_URL }}
+        run: |
+          URL="${HEALTHCHECKS_PING_URL:-https://hc-ping.com/ecca9ec5-7b5c-4745-b3e0-4a99cf4df015}"
+          curl -fsS -m 15 --retry 2 "$URL" || echo "Healthchecks Webhook 发送失败（不影响签到）"
+
       # 5. 安装中文字体并设置上海时区
       - name: 安装中文字体并设置上海时区
         if: steps.state.outputs.skip != 'true'
@@ -138,6 +148,8 @@ jobs:
           RAINYUN_USERNAME: ${{ github.event.inputs.test_username || secrets.RAINYUN_USERNAME }}
           RAINYUN_PASSWORD: ${{ github.event.inputs.test_password || secrets.RAINYUN_PASSWORD }}
           RAINYUN_ACCOUNT_LABELS: ${{ !github.event.inputs.test_username && !github.event.inputs.test_password && secrets.RAINYUN_ACCOUNT_LABELS || '' }}
+          # Healthchecks 心跳 Webhook（留空则使用脚本内置地址）
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL || vars.HEALTHCHECKS_PING_URL }}
           # 可选：通知配置
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           WXPUSHER_APP_TOKEN: ${{ secrets.WXPUSHER_APP_TOKEN }}

@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
+# 签到成功或今日已签到时触发的 Healthchecks 心跳 Webhook，可用 HEALTHCHECKS_PING_URL 覆盖
+DEFAULT_HEALTHCHECKS_PING_URL = "https://hc-ping.com/ecca9ec5-7b5c-4745-b3e0-4a99cf4df015"
 MARKDOWN_ESCAPES = str.maketrans({char: f"\\{char}" for char in punctuation})
 MARKDOWN_REPORT_KEYS = ('markdown_full', 'markdown_lite', 'summary_markdown')
 
@@ -39,6 +41,27 @@ APP_TIMEZONE = get_app_timezone()
 def now_local():
     """返回应用时区下的当前时间。"""
     return datetime.now(APP_TIMEZONE)
+
+
+def ping_healthchecks(url=None):
+    """签到成功或今日已签到时 GET Healthchecks Webhook，失败只告警不影响签到结果"""
+    disabled = (os.getenv("HEALTHCHECKS_DISABLED") or "").strip().lower()
+    if disabled in ("1", "true", "yes", "on"):
+        logger.info("已禁用 Healthchecks Webhook（HEALTHCHECKS_DISABLED），跳过发送")
+        return False
+    target = (url or os.getenv("HEALTHCHECKS_PING_URL") or DEFAULT_HEALTHCHECKS_PING_URL or "").strip()
+    if not target:
+        logger.info("未配置 Healthchecks Webhook，跳过发送")
+        return False
+    try:
+        import urllib.request
+        req = urllib.request.Request(target, headers={"User-Agent": "Rainyun-Qiandao/Healthchecks"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            logger.info(f"📡 Healthchecks Webhook 已发送，HTTP {resp.status}")
+        return True
+    except Exception as exc:
+        logger.warning(f"⚠️ Healthchecks Webhook 发送失败（不影响签到结果）: {exc}")
+        return False
 
 
 def configure_process_timezone():
@@ -2390,6 +2413,16 @@ def run_all_accounts():
     # 汇总最终结果
     final_results = [results[username]['result'] for username, _ in accounts]
     success_count = len([r for r in final_results if r and r['status']])
+
+    # 成功签到 或 今日已签到（按钮为“已完成/已领取”）都触发 Healthchecks 心跳
+    if success_count > 0:
+        already_signed_count = len([r for r in final_results if r and r.get('already_signed')])
+        fresh_count = success_count - already_signed_count
+        logger.info(
+            f"签到结果统计: 新签到成功 {fresh_count} 个，今日已签到 {already_signed_count} 个，"
+            f"共 {success_count}/{len(final_results)} 个账号成功"
+        )
+        ping_healthchecks()
     
     # 统计重试信息
     retry_accounts = [(username, results[username]['retry_count']) for username, _ in accounts if results[username]['retry_count'] > 0]
@@ -3589,6 +3622,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
         btn_status = status_match.group(0) if status_match else escape_log_text(btn_text)
 
         captcha_done = False
+        already_signed = False
 
         def solve_visible_captcha():
             nonlocal captcha_done
@@ -3702,6 +3736,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             # 宁可失败重试并推送失败通知（吵闹但不会无声漏签），也不赌“它应该已签”。
             # 雨云改版时：更新 re.search 的状态词正则和这里的关键词即可
             if any(k in btn_text for k in ("已完成", "已领取")):
+                already_signed = True
                 logger_adapter.info(f"今日已签到（按钮状态: {btn_status}）")
             else:
                 raise TimeoutException(
@@ -3727,6 +3762,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
         return {
             'status': True,
             'msg': '签到成功',
+            'already_signed': already_signed,
             'points': current_points,
             'username': f"{current_user[:3]}***{current_user[-3:] if len(current_user) > 6 else current_user}",
             'retries': retry_stats['count'],
